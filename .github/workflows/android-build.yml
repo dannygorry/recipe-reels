@@ -1,0 +1,91 @@
+# Builds the Android app on GitHub's own computers (`eas build --local`), so it doesn't use Expo's build credits.
+# Start it by hand: Actions tab -> "Android build" -> "Run workflow", then pick the profile.
+#   preview    -> an APK to install on your phone (the default)
+#   production -> the same, with the version number raised
+# The app is signed with the key stored on EAS (expo.dev), so a new build installs over the current app.
+# Versions match Expo's own build machine for SDK 58: Node 22, Java 17, NDK 27.1.
+
+name: Android build
+
+on:
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: Build profile (preview = APK for your phone)
+        type: choice
+        options:
+          - preview
+          - production
+        default: preview
+
+# One build per profile at a time; starting another cancels nothing, it waits.
+concurrency:
+  group: android-build-${{ inputs.profile }}
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Android (${{ inputs.profile }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      PROFILE: ${{ inputs.profile }}
+      EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+    steps:
+      - name: Make room on the disk
+        # Android builds need several GB; these preinstalled tools aren't used here.
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          df -h /
+
+      - name: Check the Expo token is set
+        run: |
+          if [ -z "$EXPO_TOKEN" ]; then
+            echo "::error::Add a repository secret called EXPO_TOKEN (an Expo access token)."
+            exit 1
+          fi
+
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: platform-tools ndk;27.1.12297006
+
+      - uses: expo/expo-github-action@v9
+        with:
+          eas-version: latest
+          packager: npm
+          token: ${{ secrets.EXPO_TOKEN }}
+
+      - name: Install packages
+        run: npm ci
+
+      - name: Choose the file name
+        run: |
+          echo "OUTPUT=$RUNNER_TEMP/recipe-reels-$PROFILE-build-$GITHUB_RUN_NUMBER.apk" >> "$GITHUB_ENV"
+
+      - name: Build
+        # Uses the signing key stored on EAS for com.dannygorry.recipereels, so it installs over the current app.
+        run: |
+          eas build --local --platform android --profile "$PROFILE" \
+            --non-interactive --freeze-credentials --output "$OUTPUT"
+
+      - name: Upload the app
+        uses: actions/upload-artifact@v7
+        with:
+          path: ${{ env.OUTPUT }}
+          archive: false # the APK itself, not a zip; it's named after the file
+          if-no-files-found: error
+          retention-days: 30
